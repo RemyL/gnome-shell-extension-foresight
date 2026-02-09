@@ -1,100 +1,103 @@
 import Meta from 'gi://Meta';
 import St from 'gi://St';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 
-// Source: https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/main/js/ui/windowManager.js?ref_type=heads#L34-35
-const DESTROY_WINDOW_ANIMATION_TIME = 150;
-const DIALOG_DESTROY_WINDOW_ANIMATION_TIME = 100;
+// Animation timings (from GNOME Shell sources)
+const DESTROY_WINDOW_ANIMATION_TIME = 150*2;
+const DIALOG_DESTROY_WINDOW_ANIMATION_TIME = 100*2;
 
 class Foresight {
     constructor(workspaceManager) {
-        this._signal = [];
+        this._signals = {};
         this._activatedByExtension = false;
         this._workspaceManager = workspaceManager;
         this._currentWorkspace = this._workspaceManager.get_active_workspace();
         this._timeout = null;
         this._mutterSettings = Gio.Settings.new('org.gnome.mutter');
 
-        // Connect signals
         this._connectSignals();
     }
 
-    _connectWorkspaceSignals() {
-        this._signal['window-removed'] = this._currentWorkspace.connect(
-            'window-removed',
-            (workspace, window) => this._windowRemoved(workspace, window)
-        );
-    }
-
-    _disconnectWorkspaceSignals() {
-        if (this._signal['window-removed'])
-            this._currentWorkspace.disconnect(this._signal['window-removed']);
-    }
+    /* -------------------- signal management -------------------- */
 
     _connectSignals() {
         this._connectWorkspaceSignals();
 
-        this._signal['workspace-switched'] = this._workspaceManager.connect('workspace-switched', () => this._workspaceSwitched());
-        this._signal['overview-hidden'] = Main.overview.connect('hidden', () => this._overviewHidden());
+        this._signals['workspace-switched'] =
+            this._workspaceManager.connect(
+                'workspace-switched',
+                () => this._workspaceSwitched()
+            );
+
+        this._signals['overview-hidden'] =
+            Main.overview.connect(
+                'hidden',
+                () => this._overviewHidden()
+            );
     }
 
     _disconnectSignals() {
         this._disconnectWorkspaceSignals();
 
-        Main.overview.disconnect(this._signal['overview-hidden']);
-        this._workspaceManager.disconnect(this._signal['workspace-switched']);
+        if (this._signals['workspace-switched'])
+            this._workspaceManager.disconnect(this._signals['workspace-switched']);
+
+        if (this._signals['overview-hidden'])
+            Main.overview.disconnect(this._signals['overview-hidden']);
+
+        this._signals = {};
     }
 
-
-    _sleep(ms) {
-        let timeoutId;
-        const promise = new Promise(resolve => {
-            timeoutId = setTimeout(resolve, ms);
-        });
-
-        return {
-            promise,
-            cancel: () => clearTimeout(timeoutId),
-        };
+    _connectWorkspaceSignals() {
+        this._signals['window-removed'] =
+            this._currentWorkspace.connect(
+                'window-removed',
+                (workspace, window) => this._windowRemoved(workspace, window)
+            );
     }
+
+    _disconnectWorkspaceSignals() {
+        if (this._signals['window-removed']) {
+            this._currentWorkspace.disconnect(this._signals['window-removed']);
+            delete this._signals['window-removed'];
+        }
+    }
+
+    /* -------------------- helpers -------------------- */
 
     _windowAccepted(window) {
-        const acceptedWindowTypes = [Meta.WindowType.NORMAL, Meta.WindowType.DIALOG, Meta.WindowType.MODAL_DIALOG];
-        if (window.is_hidden() || acceptedWindowTypes.indexOf(window.get_window_type()) === -1 || (!window.is_on_primary_monitor() && this._mutterSettings.get_boolean('workspaces-only-on-primary')))
+        const acceptedTypes = [
+            Meta.WindowType.NORMAL,
+            Meta.WindowType.DIALOG,
+            Meta.WindowType.MODAL_DIALOG,
+        ];
+
+        if (window.is_hidden())
+            return false;
+
+        if (!acceptedTypes.includes(window.get_window_type()))
+            return false;
+
+        if (
+            !window.is_on_primary_monitor() &&
+            this._mutterSettings.get_boolean('workspaces-only-on-primary')
+        )
             return false;
 
         return true;
     }
 
-    _hideActivities() {
-        if (this._activatedByExtension)
-            Main.overview.hide();
-    }
-
-    _showActivities() {
-        if (this._currentWorkspace.list_windows().filter(window => this._windowAccepted(window)).length === 0) {
-            Main.overview.show();
-            this._activatedByExtension = true;
-        }
-    }
-
     _getWindowCloseAnimationTime(window) {
-        let animationTime;
-
-        // If animations are disabled, then the animation time is zero
         if (!St.Settings.get().enable_animations)
-            animationTime = 0;
+            return 0;
 
-        // Otherwise, the animation time depends on the type of window
-        else if (window.get_window_type() === Meta.WindowType.NORMAL)
-            animationTime = DESTROY_WINDOW_ANIMATION_TIME;
-        else
-            animationTime = DIALOG_DESTROY_WINDOW_ANIMATION_TIME;
-
-        return animationTime;
+        return window.get_window_type() === Meta.WindowType.NORMAL
+            ? DESTROY_WINDOW_ANIMATION_TIME
+            : DIALOG_DESTROY_WINDOW_ANIMATION_TIME;
     }
 
     _matchLibreOfficeVersion(str) {
@@ -113,50 +116,25 @@ class Foresight {
             return true;
 
         const temporaryWindows = [
-            {
-                'title': 'Progress Information',
-                'wmClass': 'DBeaver',
-                'sandboxedAppId': 'io.dbeaver.DBeaver.Community',
-            },
-            {
-                'title': 'DBeaver',
-                'wmClass': 'java',
-                'sandboxedAppId': 'io.dbeaver.DBeaver.Community',
-            },
-            {
-                'title': 'Steam',
-                'wmClass': null,
-                'sandboxedAppId': 'com.valvesoftware.Steam',
-            },
-            {
-                'title': 'Sign in to Steam',
-                'wmClass': 'steam',
-                'sandboxedAppId': 'com.valvesoftware.Steam',
-            },
-            {
-                'title': 'Launching...',
-                'wmClass': 'steam',
-                'sandboxedAppId': 'com.valvesoftware.Steam',
-            },
-            {
-                'title': 'Discord Updater',
-                'wmClass': 'discord',
-                'sandboxedAppId': 'com.discordapp.Discord',
-            },
+            { title: 'Progress Information', wmClass: 'DBeaver', appId: 'io.dbeaver.DBeaver.Community' },
+            { title: 'DBeaver', wmClass: 'java', appId: 'io.dbeaver.DBeaver.Community' },
+            { title: 'Steam', wmClass: null, appId: 'com.valvesoftware.Steam' },
+            { title: 'Sign in to Steam', wmClass: 'steam', appId: 'com.valvesoftware.Steam' },
+            { title: 'Launching...', wmClass: 'steam', appId: 'com.valvesoftware.Steam' },
+            { title: 'Discord Updater', wmClass: 'discord', appId: 'com.discordapp.Discord' },
         ];
-        for (const temporaryWindow of temporaryWindows) {
-            if (
-                window.get_title() === temporaryWindow['title'] &&
-                window.get_wm_class() === temporaryWindow['wmClass'] &&
-                (
-                    window.get_sandboxed_app_id() === temporaryWindow['sandboxedAppId'] ||
-                    window.get_sandboxed_app_id() === null
-                )
+
+        return temporaryWindows.some(t =>
+            window.get_title() === t.title &&
+            window.get_wm_class() === t.wmClass &&
+            (
+                window.get_sandboxed_app_id() === t.appId ||
+                window.get_sandboxed_app_id() === null
             )
-                return true;
-        }
-        return false;
+        );
     }
+
+    /* -------------------- core logic -------------------- */
 
     _windowRemoved(workspace, window) {
         if (workspace !== this._currentWorkspace)
@@ -168,20 +146,98 @@ class Foresight {
         if (this._isTemporaryWindow(window))
             return;
 
-        this._timeout = this._sleep(this._getWindowCloseAnimationTime(window));
-        this._timeout.promise.then(() => this._showActivities());
+        if (this._timeout) {
+            GLib.Source.remove(this._timeout);
+            this._timeout = null;
+        }
+
+        const delay = this._getWindowCloseAnimationTime(window);
+
+        this._timeout = GLib.timeout_add(
+            GLib.PRIORITY_DEFAULT,
+            delay,
+            () => {
+                if (!this._workspaceManager || !this._currentWorkspace)
+                    return GLib.SOURCE_REMOVE;
+
+                // GNOME 49: never touch overview during transitions
+                if (!Main.overview || Main.overview.visible)
+                    return GLib.SOURCE_REMOVE;
+
+                if (Main.overview._animationInProgress)
+                    return GLib.SOURCE_REMOVE;
+
+                this._showActivities();
+                return GLib.SOURCE_REMOVE;
+            }
+        );
     }
 
     _workspaceSwitched() {
-        this._disconnectWorkspaceSignals();
+        if (!this._workspaceManager)
+            return;
 
+        // GNOME 49: ignore switches during overview animation
+        if (Main.overview?._animationInProgress)
+            return;
+
+        if (this._timeout) {
+            GLib.Source.remove(this._timeout);
+            this._timeout = null;
+        }
+
+        this._disconnectWorkspaceSignals();
         this._currentWorkspace = this._workspaceManager.get_active_workspace();
         this._connectWorkspaceSignals();
 
-        if ((this._currentWorkspace.list_windows().filter(window => this._windowAccepted(window)).length > 0) && !Main.overview.dash.showAppsButton.checked)
-            this._hideActivities();
-        else if (!Main.overview.visible)
-            this._showActivities();
+        // IMPORTANT: defer logic until workspace state is settled
+        GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            if (!this._workspaceManager || !this._currentWorkspace)
+                return GLib.SOURCE_REMOVE;
+
+            if (!Main.overview || Main.overview.visible)
+                return GLib.SOURCE_REMOVE;
+
+            if (Main.overview._animationInProgress)
+                return GLib.SOURCE_REMOVE;
+
+            const hasWindows =
+                this._currentWorkspace
+                    .list_windows()
+                    .some(w => this._windowAccepted(w));
+
+            if (!hasWindows)
+                this._showActivities();
+            else if (!Main.overview.dash.showAppsButton.checked)
+                this._hideActivities();
+
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _showActivities() {
+        if (!this._workspaceManager || !this._currentWorkspace)
+            return;
+
+        if (!Main.overview || Main.overview.visible)
+            return;
+
+        if (Main.overview._animationInProgress)
+            return;
+
+        if (
+            this._currentWorkspace
+                .list_windows()
+                .filter(w => this._windowAccepted(w)).length === 0
+        ) {
+            Main.overview.show();
+            this._activatedByExtension = true;
+        }
+    }
+
+    _hideActivities() {
+        if (this._activatedByExtension)
+            Main.overview.hide();
     }
 
     _overviewHidden() {
@@ -189,28 +245,31 @@ class Foresight {
     }
 
     destroy() {
+        if (this._timeout) {
+            GLib.Source.remove(this._timeout);
+            this._timeout = null;
+        }
+
         this._disconnectSignals();
 
-        if (this._timeout)
-            this._timeout.cancel();
-
-        this._signal = null;
-        this._activatedByExtension = null;
         this._workspaceManager = null;
         this._currentWorkspace = null;
-        this._timeout = null;
         this._mutterSettings = null;
     }
 }
 
+/* -------------------- extension wrapper -------------------- */
+
 export default class ShowApplicationViewWhenWorkspaceEmptyExtension extends Extension {
     enable() {
-        const workspaceManager = global.workspace_manager;
-        this._foresight = new Foresight(workspaceManager);
+        this._foresight = new Foresight(global.workspace_manager);
     }
 
     disable() {
-        this._foresight.destroy();
-        this._foresight = null;
+        if (this._foresight) {
+            this._foresight.destroy();
+            this._foresight = null;
+        }
     }
 }
+
